@@ -1,0 +1,10 @@
+pandas>=2.2.0
+numpy>=1.26.0
+duckdb>=1.1.0
+pydantic>=2.7.0
+scikit-learn>=1.5.0
+fastapi>=0.115.0
+uvicorn>=0.32.0
+plotly>=5.24.0
+streamlit>=1.39.0
+google-genai>=1.0.0
