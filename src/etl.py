@@ -9,7 +9,6 @@ import pandas as pd
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from src.config import (
-    BASE_DIR,
     DATA_DIR,
     DB_PATH,
     ETL_SUMMARY_PATH,
@@ -89,21 +88,40 @@ class OrderRecord(BaseModel):
 
 
 def generate_sample_data(path: Path, n_rows: int = 500) -> Path:
-    """Create a realistic messy sales CSV for local testing."""
+    """Create a realistic messy sales CSV with learnable demand signal for local testing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
     regions = ["North", "South", "West", "East", None]
     categories = ["Electronics", "Software", "Cloud", "Hardware"]
     dates = pd.date_range("2026-01-01", periods=180, freq="D")
 
+    chosen_regions = rng.choice(regions, size=n_rows, p=[0.28, 0.25, 0.24, 0.20, 0.03])
+    chosen_categories = rng.choice(categories, size=n_rows)
+    unit_prices = np.round(rng.uniform(450, 12000, size=n_rows), 2)
+    discount_pcts = np.round(rng.uniform(0.0, 0.35, size=n_rows), 2)
+    chosen_dates = pd.to_datetime(rng.choice(dates, size=n_rows))
+
+    cat_base = {"Software": 20.0, "Cloud": 16.0, "Electronics": 12.0, "Hardware": 8.0}
+    reg_offset = {"North": 2.5, "West": 1.0, "East": 0.0, "South": -1.5, None: 0.0}
+
+    expected_units = (
+        np.array([cat_base[c] for c in chosen_categories])
+        + np.array([reg_offset[r] for r in chosen_regions])
+        - 0.00065 * unit_prices
+        + 24.0 * discount_pcts
+        + 1.1 * chosen_dates.month.to_numpy()
+        + rng.normal(0.0, 1.8, size=n_rows)
+    )
+    units_sold = np.clip(np.rint(expected_units), 1, 50).astype(int)
+
     df = pd.DataFrame({
         "order_id": np.arange(1001, 1001 + n_rows),
-        "region": rng.choice(regions, size=n_rows, p=[0.28, 0.25, 0.24, 0.20, 0.03]),
-        "category": rng.choice(categories, size=n_rows),
-        "units_sold": rng.integers(1, 25, size=n_rows),
-        "unit_price": np.round(rng.uniform(450, 12000, size=n_rows), 2),
-        "discount_pct": np.round(rng.uniform(0.0, 0.35, size=n_rows), 2),
-        "order_date": rng.choice(dates.astype(str), size=n_rows),
+        "region": chosen_regions,
+        "category": chosen_categories,
+        "units_sold": units_sold,
+        "unit_price": unit_prices,
+        "discount_pct": discount_pcts,
+        "order_date": chosen_dates.strftime("%Y-%m-%d"),
     })
     # Inject a few outliers and invalid rows
     df.loc[5, "units_sold"] = 9999

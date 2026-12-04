@@ -25,10 +25,6 @@ An end-to-end data engineering and ML pipeline that validates raw sales CSVs wit
   <img src="assets/feature_importance_anim.gif" alt="Feature Importances" width="49%" />
 </p>
 
-![Category Revenue Pulse](assets/category_revenue_pulse.gif)
-
-![Feature Importances](assets/feature_importance_anim.gif)
-
 ---
 
 ## Architecture
@@ -83,13 +79,13 @@ flowchart LR
 | **ETL Ingestion** | Total Raw Rows | `500` |
 | **ETL Ingestion** | Valid Orders (`orders` table) | `498` |
 | **ETL Ingestion** | Quarantined Rows (`rejected_orders.csv`) | `2` |
-| **ETL Ingestion** | IQR Outliers Flagged (`is_outlier`) | `7` |
-| **SQL KPIs** | Total Net Revenue | `₹31,411,447.79` |
-| **SQL KPIs** | Average Order Value | `₹63,075.20` |
+| **ETL Ingestion** | IQR Outliers Flagged (`is_outlier`) | `6` |
+| **SQL KPIs** | Total Net Revenue | `₹44,050,620.16` |
+| **SQL KPIs** | Average Order Value | `₹88,455.06` |
 | **Demand Model** | Target Variable | `units_sold` |
-| **Demand Model** | Holdout MAE / RMSE | `6.37` / `7.33` |
-| **Demand Model** | 5-Fold CV RMSE (Mean) | `7.41` |
-| **Top Feature** | `num__unit_price` | `32.46%` |
+| **Demand Model** | Holdout MAE / RMSE / R² | `2.04` / `2.43` / `0.8826` |
+| **Demand Model** | 5-Fold CV RMSE (Mean) | `2.44` |
+| **Top Feature** | `cat__category_Software` | `28.91%` |
 
 ---
 

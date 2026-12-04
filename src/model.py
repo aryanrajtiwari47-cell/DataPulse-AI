@@ -140,7 +140,7 @@ def predict_demand(
             "day_of_week": int(day_of_week),
         }
     ])
-    predicted_units = round(float(max(0.0, active_model.predict(input_df)[0])), 2)
+    predicted_units = round(float(max(1.0, active_model.predict(input_df)[0])), 2)
     estimated_net_revenue = round(
         predicted_units * float(unit_price) * (1.0 - float(discount_pct)), 2
     )

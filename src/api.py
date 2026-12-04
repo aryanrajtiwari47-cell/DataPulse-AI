@@ -1,7 +1,6 @@
 from contextlib import asynccontextmanager
 import json
 import math
-import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -9,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from src.ai_summary import generate_insights
 from src.config import ETL_SUMMARY_PATH, MODEL_PATH, get_logger
-from src.model import load_model
+from src.model import load_model, predict_demand
 
 logger = get_logger(__name__)
 
@@ -103,23 +102,12 @@ def predict(req: PredictRequest):
             detail="Model artifact not found. Train the model first.",
         )
 
-    features = pd.DataFrame(
-        [
-            {
-                "region": req.region,
-                "category": req.category,
-                "unit_price": req.unit_price,
-                "discount_pct": req.discount_pct,
-                "month": req.month,
-                "day_of_week": req.day_of_week,
-            }
-        ]
+    return predict_demand(
+        region=req.region,
+        category=req.category,
+        unit_price=req.unit_price,
+        discount_pct=req.discount_pct,
+        month=req.month,
+        day_of_week=req.day_of_week,
+        model=model,
     )
-    predicted_units = max(1.0, float(model.predict(features)[0]))
-    estimated_net_revenue = round(
-        predicted_units * req.unit_price * (1.0 - req.discount_pct), 2
-    )
-    return {
-        "predicted_units": round(predicted_units, 2),
-        "estimated_net_revenue": estimated_net_revenue,
-    }

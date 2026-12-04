@@ -88,26 +88,29 @@ uploaded_file = st.sidebar.file_uploader("Upload Orders CSV", type=["csv"])
 ingestion_mode = st.sidebar.radio("Ingestion Mode", ["Replace", "Incremental"], index=0)
 
 if st.sidebar.button("Run ETL & Retrain", use_container_width=True):
-    if uploaded_file is not None:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
-            tmp.write(uploaded_file.getvalue())
-            tmp_path = Path(tmp.name)
-        try:
-            run_etl(csv_path=tmp_path, incremental=(ingestion_mode == "Incremental"))
-        finally:
-            tmp_path.unlink(missing_ok=True)
-    else:
-        run_etl(incremental=(ingestion_mode == "Incremental"))
-    train_model()
-    st.cache_data.clear()
-    st.cache_resource.clear()
-    st.rerun()
+    try:
+        if uploaded_file is not None:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
+                tmp.write(uploaded_file.getvalue())
+                tmp_path = Path(tmp.name)
+            try:
+                run_etl(csv_path=tmp_path, incremental=(ingestion_mode == "Incremental"))
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        else:
+            run_etl(incremental=(ingestion_mode == "Incremental"))
+        train_model()
+        st.cache_data.clear()
+        st.cache_resource.clear()
+        st.rerun()
+    except Exception as exc:
+        st.sidebar.error(f"ETL / Retrain failed: {exc}")
 
 etl = load_etl_summary(_mtime(ETL_SUMMARY_PATH))
 metrics = load_model_metrics(_mtime(MODEL_METRICS_PATH))
 orders_df = load_orders(_mtime(DB_PATH))
 rejected_df = load_rejected_rows(_mtime(REJECTED_CSV_PATH))
-get_cached_model(_mtime(MODEL_PATH))
+cached_model = get_cached_model(_mtime(MODEL_PATH))
 
 st.sidebar.header("Filters")
 filtered_df = orders_df.copy()
@@ -145,10 +148,21 @@ tab_overview, tab_quality, tab_predict = st.tabs(
 
 with tab_overview:
     kpis = etl.get("kpis") or {}
+    if not filtered_df.empty:
+        disp_orders = int(len(filtered_df))
+        disp_revenue = float(filtered_df["net_revenue"].sum())
+        disp_aov = float(filtered_df["net_revenue"].mean())
+    elif not orders_df.empty:
+        disp_orders, disp_revenue, disp_aov = 0, 0.0, 0.0
+    else:
+        disp_orders = kpis.get("total_orders")
+        disp_revenue = kpis.get("total_revenue")
+        disp_aov = kpis.get("avg_order_value")
+
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Valid Orders", _format_number(kpis.get("total_orders")))
-    c2.metric("Total Revenue", _format_currency(kpis.get("total_revenue")))
-    c3.metric("Avg Order Value", _format_currency(kpis.get("avg_order_value")))
+    c1.metric("Valid Orders", _format_number(disp_orders))
+    c2.metric("Total Revenue", _format_currency(disp_revenue))
+    c3.metric("Avg Order Value", _format_currency(disp_aov))
     r2_val = metrics.get("r2")
     c4.metric("Model R²", f"{r2_val:.4f}" if isinstance(r2_val, (int, float)) else "N/A")
 
@@ -257,6 +271,7 @@ with tab_predict:
                 discount_pct=float(discount_in),
                 month=int(month_in),
                 day_of_week=int(day_of_week_in),
+                model=cached_model,
             )
             r1, r2 = st.columns(2)
             r1.metric("Predicted Units Sold", f"{result['predicted_units']:.2f}")
