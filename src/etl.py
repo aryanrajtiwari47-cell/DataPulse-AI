@@ -2,7 +2,9 @@ import contextlib
 import datetime
 import json
 from pathlib import Path
+import re
 import sqlite3
+import threading
 
 import numpy as np
 import pandas as pd
@@ -12,12 +14,18 @@ from src.config import (
     DATA_DIR,
     DB_PATH,
     ETL_SUMMARY_PATH,
+    MAX_CSV_BYTES,
+    MAX_CSV_ROWS,
     RAW_CSV_PATH,
     REJECTED_CSV_PATH,
     get_logger,
 )
 
 logger = get_logger(__name__)
+
+_ETL_WRITE_LOCK = threading.Lock()
+_SAFE_LABEL_RE = re.compile(r"^[A-Za-z0-9 &/_-]+$")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 REQUIRED_COLUMNS = {
     "order_id",
@@ -60,10 +68,27 @@ ON CONFLICT(order_id) DO UPDATE SET
 """
 
 
+def sanitize_csv_cell(value: object) -> object:
+    """Neutralize leading spreadsheet formula characters to prevent CSV formula injection."""
+    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def sanitize_csv_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a copy of df with string columns neutralized against spreadsheet formulas."""
+    if df.empty:
+        return df.copy()
+    safe_df = df.copy()
+    for col in safe_df.select_dtypes(include=["object", "string"]).columns:
+        safe_df[col] = safe_df[col].map(sanitize_csv_cell)
+    return safe_df
+
+
 class OrderRecord(BaseModel):
     order_id: int
-    region: str = Field(min_length=2)
-    category: str = Field(min_length=2)
+    region: str = Field(min_length=2, max_length=50)
+    category: str = Field(min_length=2, max_length=50)
     units_sold: int = Field(ge=1, le=500)
     unit_price: float = Field(gt=0, allow_inf_nan=False)
     discount_pct: float = Field(ge=0.0, le=0.6, allow_inf_nan=False)
@@ -71,9 +96,14 @@ class OrderRecord(BaseModel):
 
     @field_validator("region", "category", mode="before")
     @classmethod
-    def strip_text(cls, value: object) -> object:
+    def strip_and_validate_label(cls, value: object) -> object:
         if isinstance(value, str):
-            return value.strip()
+            cleaned = value.strip()
+            if cleaned and not _SAFE_LABEL_RE.match(cleaned):
+                raise ValueError(
+                    "Contains disallowed characters; use letters, numbers, spaces, or &/_-"
+                )
+            return cleaned
         return value
 
     @field_validator("order_date", mode="before")
@@ -151,7 +181,15 @@ def run_etl(csv_path: str | Path | None = None, incremental: bool = False) -> di
         if not raw_path.exists():
             raise FileNotFoundError(f"CSV file not found: {raw_path}")
 
+    if raw_path.stat().st_size > MAX_CSV_BYTES:
+        raise ValueError(
+            f"CSV file exceeds the {MAX_CSV_BYTES // (1024 * 1024)} MB safety limit."
+        )
+
     df = pd.read_csv(raw_path)
+    if len(df) > MAX_CSV_ROWS:
+        raise ValueError(f"CSV exceeds the {MAX_CSV_ROWS:,}-row safety limit.")
+
     missing_cols = REQUIRED_COLUMNS - set(df.columns)
     if missing_cols:
         raise ValueError(f"Missing required columns: {sorted(missing_cols)}")
@@ -172,98 +210,112 @@ def run_etl(csv_path: str | Path | None = None, incremental: bool = False) -> di
             rejected_entry["error_reason"] = _format_validation_error(exc)
             rejected_rows.append(rejected_entry)
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if rejected_rows:
-        rejected_df = pd.DataFrame(rejected_rows)
-    else:
-        rejected_df = pd.DataFrame(columns=[*df.columns, "error_reason"])
-    rejected_df.to_csv(REJECTED_CSV_PATH, index=False, encoding="utf-8")
+    with _ETL_WRITE_LOCK:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if rejected_rows:
+            rejected_df = sanitize_csv_dataframe(pd.DataFrame(rejected_rows))
+        else:
+            rejected_df = pd.DataFrame(columns=[*df.columns, "error_reason"])
+        rejected_df.to_csv(REJECTED_CSV_PATH, index=False, encoding="utf-8")
 
-    if valid_rows:
-        clean_df = pd.DataFrame(valid_rows)
-        clean_df["order_date"] = pd.to_datetime(clean_df["order_date"]).dt.strftime("%Y-%m-%d")
-        clean_df["net_revenue"] = np.round(
-            clean_df["units_sold"] * clean_df["unit_price"] * (1.0 - clean_df["discount_pct"]),
-            2,
-        )
+        if valid_rows:
+            clean_df = pd.DataFrame(valid_rows)
+            clean_df["order_date"] = pd.to_datetime(clean_df["order_date"]).dt.strftime("%Y-%m-%d")
+            clean_df["net_revenue"] = np.round(
+                clean_df["units_sold"] * clean_df["unit_price"] * (1.0 - clean_df["discount_pct"]),
+                2,
+            )
+            # Placeholder flag; recomputed over the full orders table after upsert below
+            clean_df["is_outlier"] = 0
+            records_to_write = list(
+                clean_df[
+                    [
+                        "order_id",
+                        "region",
+                        "category",
+                        "units_sold",
+                        "unit_price",
+                        "discount_pct",
+                        "order_date",
+                        "net_revenue",
+                        "is_outlier",
+                    ]
+                ].itertuples(index=False, name=None)
+            )
+        else:
+            records_to_write = []
 
-        # IQR outlier flagging on net_revenue (upper fence)
-        q1, q3 = clean_df["net_revenue"].quantile([0.25, 0.75])
-        upper_bound = q3 + 1.5 * (q3 - q1)
-        clean_df["is_outlier"] = (clean_df["net_revenue"] > upper_bound).astype(int)
-        records_to_write = list(
-            clean_df[
-                [
-                    "order_id",
-                    "region",
-                    "category",
-                    "units_sold",
-                    "unit_price",
-                    "discount_pct",
-                    "order_date",
-                    "net_revenue",
-                    "is_outlier",
+        with contextlib.closing(sqlite3.connect(str(DB_PATH), timeout=15.0)) as con, con:
+            if not incremental:
+                con.execute("DROP TABLE IF EXISTS orders")
+            con.execute(ORDERS_TABLE_SQL)
+            if records_to_write:
+                con.executemany(UPSERT_ORDER_SQL, records_to_write)
+
+            # Recompute IQR outliers across the full persisted orders table so incremental
+            # upserts are always evaluated consistently against the complete dataset.
+            all_rev_df = pd.read_sql_query("SELECT order_id, net_revenue FROM orders", con)
+            if not all_rev_df.empty:
+                q1, q3 = all_rev_df["net_revenue"].quantile([0.25, 0.75])
+                upper_bound = q3 + 1.5 * (q3 - q1)
+                outlier_updates = [
+                    (int(rev > upper_bound), int(oid))
+                    for oid, rev in zip(all_rev_df["order_id"], all_rev_df["net_revenue"])
                 ]
-            ].itertuples(index=False, name=None)
-        )
-    else:
-        records_to_write = []
+                con.executemany(
+                    "UPDATE orders SET is_outlier = ? WHERE order_id = ?",
+                    outlier_updates,
+                )
 
-    with contextlib.closing(sqlite3.connect(str(DB_PATH))) as con, con:
-        if not incremental:
-            con.execute("DROP TABLE IF EXISTS orders")
-        con.execute(ORDERS_TABLE_SQL)
-        if records_to_write:
-            con.executemany(UPSERT_ORDER_SQL, records_to_write)
+            kpi_row = pd.read_sql_query(
+                """
+                SELECT
+                    COALESCE(COUNT(*), 0) AS total_orders,
+                    COALESCE(ROUND(SUM(net_revenue), 2), 0.0) AS total_revenue,
+                    COALESCE(ROUND(AVG(net_revenue), 2), 0.0) AS avg_order_value,
+                    COALESCE(SUM(CASE WHEN is_outlier THEN 1 ELSE 0 END), 0) AS outlier_count
+                FROM orders
+                """,
+                con,
+            ).to_dict(orient="records")[0]
 
-        kpi_row = pd.read_sql_query(
-            """
-            SELECT
-                COALESCE(COUNT(*), 0) AS total_orders,
-                COALESCE(ROUND(SUM(net_revenue), 2), 0.0) AS total_revenue,
-                COALESCE(ROUND(AVG(net_revenue), 2), 0.0) AS avg_order_value,
-                COALESCE(SUM(CASE WHEN is_outlier THEN 1 ELSE 0 END), 0) AS outlier_count
-            FROM orders
-            """,
-            con,
-        ).to_dict(orient="records")[0]
-
-        kpis = {
-            "total_orders": int(kpi_row["total_orders"]),
-            "total_revenue": float(kpi_row["total_revenue"]),
-            "avg_order_value": float(kpi_row["avg_order_value"]),
-            "outlier_count": int(kpi_row["outlier_count"]),
-        }
-
-        by_category_raw = pd.read_sql_query(
-            """
-            SELECT
-                category,
-                COALESCE(COUNT(*), 0) AS orders,
-                COALESCE(ROUND(SUM(net_revenue), 2), 0.0) AS revenue
-            FROM orders
-            GROUP BY category
-            ORDER BY revenue DESC
-            """,
-            con,
-        ).to_dict(orient="records")
-
-        by_category = [
-            {
-                "category": str(row["category"]),
-                "orders": int(row["orders"]),
-                "revenue": float(row["revenue"]),
+            kpis = {
+                "total_orders": int(kpi_row["total_orders"]),
+                "total_revenue": float(kpi_row["total_revenue"]),
+                "avg_order_value": float(kpi_row["avg_order_value"]),
+                "outlier_count": int(kpi_row["outlier_count"]),
             }
-            for row in by_category_raw
-        ]
 
-    summary = {
-        "kpis": kpis,
-        "by_category": by_category,
-        "rejected": len(rejected_rows),
-        "total_rows": total_rows,
-    }
-    ETL_SUMMARY_PATH.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            by_category_raw = pd.read_sql_query(
+                """
+                SELECT
+                    category,
+                    COALESCE(COUNT(*), 0) AS orders,
+                    COALESCE(ROUND(SUM(net_revenue), 2), 0.0) AS revenue
+                FROM orders
+                GROUP BY category
+                ORDER BY revenue DESC
+                """,
+                con,
+            ).to_dict(orient="records")
+
+            by_category = [
+                {
+                    "category": str(row["category"]),
+                    "orders": int(row["orders"]),
+                    "revenue": float(row["revenue"]),
+                }
+                for row in by_category_raw
+            ]
+
+        summary = {
+            "kpis": kpis,
+            "by_category": by_category,
+            "rejected": len(rejected_rows),
+            "total_rows": total_rows,
+        }
+        ETL_SUMMARY_PATH.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
     logger.info(
         "ETL complete: total_rows=%d valid=%d rejected=%d incremental=%s",
         total_rows,

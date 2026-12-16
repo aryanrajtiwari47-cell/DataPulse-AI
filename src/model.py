@@ -1,8 +1,12 @@
 import contextlib
+import hashlib
+import hmac
 import json
+from pathlib import Path
 import sqlite3
 
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
@@ -17,6 +21,7 @@ from src.config import (
     MODEL_METRICS_PATH,
     MODEL_PATH,
     get_logger,
+    get_model_signing_key,
 )
 
 logger = get_logger(__name__)
@@ -27,12 +32,24 @@ FEATURES = CATEGORICAL_FEATURES + NUMERIC_FEATURES
 TARGET = "units_sold"
 
 
+def _signature_path(model_path: Path) -> Path:
+    return model_path.with_suffix(model_path.suffix + ".sha256")
+
+
+def _compute_model_hmac(model_path: Path) -> str:
+    return hmac.new(
+        get_model_signing_key(),
+        model_path.read_bytes(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 def train_model() -> dict:
-    """Train demand forecasting model targeting units_sold and save artifacts."""
+    """Train demand forecasting model targeting units_sold and save signed artifacts."""
     if not DB_PATH.exists():
         raise FileNotFoundError(f"Database not found at {DB_PATH}. Run ETL first.")
 
-    with contextlib.closing(sqlite3.connect(str(DB_PATH))) as con:
+    with contextlib.closing(sqlite3.connect(str(DB_PATH), timeout=15.0)) as con:
         table_exists = con.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='orders'"
         ).fetchone()
@@ -100,6 +117,7 @@ def train_model() -> dict:
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     joblib.dump(pipeline, MODEL_PATH)
+    _signature_path(MODEL_PATH).write_text(_compute_model_hmac(MODEL_PATH), encoding="utf-8")
     MODEL_METRICS_PATH.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     logger.info(
         "Model trained: target=%s rmse=%.2f cv_rmse_mean=%s",
@@ -111,11 +129,25 @@ def train_model() -> dict:
 
 
 def load_model():
-    """Load the persisted demand forecasting pipeline."""
+    """Verify HMAC integrity signature and load the persisted demand forecasting pipeline."""
     if not MODEL_PATH.exists():
         raise FileNotFoundError(
             f"Model file not found at {MODEL_PATH}. Train model first."
         )
+
+    sig_file = _signature_path(MODEL_PATH)
+    if not sig_file.exists():
+        raise ValueError(
+            "Model integrity signature missing. Retrain the model to regenerate a signed artifact."
+        )
+
+    expected_sig = sig_file.read_text(encoding="utf-8").strip()
+    actual_sig = _compute_model_hmac(MODEL_PATH)
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise ValueError(
+            "Model integrity check failed; refusing to deserialize an unverified pickle artifact."
+        )
+
     return joblib.load(MODEL_PATH)
 
 
@@ -127,8 +159,9 @@ def predict_demand(
     month: int,
     day_of_week: int = 0,
     model=None,
+    include_interval: bool = False,
 ) -> dict:
-    """Predict units_sold and estimated_net_revenue for a single order scenario."""
+    """Predict units_sold and estimated_net_revenue (optionally with an 80% tree interval)."""
     active_model = model if model is not None else load_model()
     input_df = pd.DataFrame([
         {
@@ -141,13 +174,37 @@ def predict_demand(
         }
     ])
     predicted_units = round(float(max(1.0, active_model.predict(input_df)[0])), 2)
-    estimated_net_revenue = round(
-        predicted_units * float(unit_price) * (1.0 - float(discount_pct)), 2
-    )
-    return {
+    net_unit_price = float(unit_price) * (1.0 - float(discount_pct))
+    estimated_net_revenue = round(predicted_units * net_unit_price, 2)
+
+    result = {
         "predicted_units": predicted_units,
         "estimated_net_revenue": estimated_net_revenue,
     }
+    if not include_interval:
+        return result
+
+    units_low = predicted_units
+    units_high = predicted_units
+    try:
+        prep = active_model.named_steps["prep"]
+        rf = active_model.named_steps["rf"]
+        transformed = prep.transform(input_df)
+        tree_preds = np.array([tree.predict(transformed)[0] for tree in rf.estimators_])
+        units_low = round(float(max(1.0, np.percentile(tree_preds, 10))), 2)
+        units_high = round(float(max(units_low, np.percentile(tree_preds, 90))), 2)
+    except Exception:
+        pass
+
+    result.update(
+        {
+            "units_low": units_low,
+            "units_high": units_high,
+            "revenue_low": round(units_low * net_unit_price, 2),
+            "revenue_high": round(units_high * net_unit_price, 2),
+        }
+    )
+    return result
 
 
 if __name__ == "__main__":
