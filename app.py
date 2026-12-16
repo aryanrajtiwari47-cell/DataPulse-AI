@@ -479,13 +479,12 @@ with tab_overview:
         with col_trend:
             trend_df = filtered_df.copy()
             trend_df["order_dt"] = pd.to_datetime(trend_df["order_date"], errors="coerce")
+            trend_df = trend_df.dropna(subset=["order_dt"]).copy()
+            trend_df["week"] = trend_df["order_dt"].dt.to_period("W").dt.start_time
             trend_df = (
-                trend_df.dropna(subset=["order_dt"])
-                .groupby(trend_df["order_dt"].dt.to_period("W").dt.start_time, as_index=False)[
-                    "net_revenue"
-                ]
+                trend_df.groupby("week", as_index=False)["net_revenue"]
                 .sum()
-                .rename(columns={"order_dt": "week", "net_revenue": "revenue"})
+                .rename(columns={"net_revenue": "revenue"})
                 .sort_values("week")
             )
             if not trend_df.empty:
