@@ -1,5 +1,6 @@
 from contextlib import closing
 import hmac
+import html
 import json
 from pathlib import Path
 import sqlite3
@@ -57,9 +58,405 @@ TEMPLATE_CSV = (
 
 st.set_page_config(
     page_title="DataPulse AI",
-    page_icon="📊",
+    page_icon=":material/analytics:",
     layout="wide",
 )
+
+MINERAL_RAMP = ["#0F4C5C", "#2A6F82", "#64748B", "#94A3B8"]
+
+
+def _inject_ledger_theme() -> None:
+    st.markdown(
+        """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+
+:root {
+  --bg-canvas: #F6F5F0;
+  --surface-ledger: #FFFFFF;
+  --surface-rail: #ECEAE2;
+  --ink-primary: #14191D;
+  --ink-muted: #525C65;
+  --border-rule: #D6D2C7;
+  --border-grid: #E6E2D8;
+  --accent-primary: #0F4C5C;
+  --accent-primary-hover: #0B3A47;
+  --accent-success: #1E6B52;
+  --accent-warning: #B45309;
+  --accent-danger: #9F2D2D;
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@keyframes dp-ledger-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dp-panel-lift {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dp-forecast-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+[data-testid="stAppViewContainer"] {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+}
+
+[data-testid="stHeader"] {
+  background-color: rgba(246, 245, 240, 0.92);
+  border-bottom: 1px solid var(--border-rule);
+}
+
+[data-testid="stMainBlockContainer"] {
+  padding-top: 1.5rem;
+  padding-bottom: 3rem;
+}
+
+[data-testid="stSidebar"] {
+  background-color: var(--surface-rail);
+  border-right: 1px solid var(--border-rule);
+}
+
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] h3,
+[data-testid="stMainBlockContainer"] h1,
+[data-testid="stMainBlockContainer"] h2,
+[data-testid="stMainBlockContainer"] h3 {
+  font-family: var(--font-sans);
+  color: var(--ink-primary);
+  letter-spacing: -0.015em;
+}
+
+/* Masthead & Telemetry Strip (Tier 1: 0ms) */
+.dp-masthead {
+  border-bottom: 1px solid var(--border-rule);
+  padding: 0 0 0.85rem 0;
+  margin-bottom: 1rem;
+  animation: dp-ledger-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both;
+}
+
+.dp-masthead-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.dp-masthead-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 1.85rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.dp-masthead-sub {
+  margin: 0.35rem 0 0 0;
+  font-size: 0.92rem;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  max-width: 72ch;
+}
+
+.dp-telemetry-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.9rem;
+  margin-top: 0.7rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border-grid);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+.dp-telemetry-item strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.dp-telemetry-sep {
+  color: var(--border-rule);
+}
+
+/* Ruled KPI Ledger Caps & Metrics (Tier 2: 50ms) */
+.dp-cap {
+  height: 3px;
+  width: 100%;
+  border-radius: 1px;
+  background-color: var(--border-rule);
+  margin-bottom: -0.65rem;
+}
+
+.dp-cap--primary { background-color: var(--accent-primary); }
+.dp-cap--success { background-color: var(--accent-success); }
+.dp-cap--warning { background-color: var(--accent-warning); }
+.dp-cap--danger  { background-color: var(--accent-danger); }
+
+[data-testid="stMetric"] {
+  background-color: var(--surface-ledger);
+  border: 1px solid var(--border-rule);
+  border-radius: 2px;
+  padding: 0.85rem 1rem;
+  animation: dp-ledger-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) 50ms both;
+  transition: border-color 160ms ease;
+}
+
+[data-testid="stColumn"]:has(.dp-cap--primary) [data-testid="stMetric"] {
+  border-left: 3px solid var(--accent-primary);
+}
+
+[data-testid="stMetric"]:hover {
+  border-color: var(--ink-muted);
+}
+
+[data-testid="stMetricLabel"] {
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+[data-testid="stMetricValue"] {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+[data-testid="stMetricDelta"] {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.76rem;
+}
+
+/* Charts & Executive Summary Folio (Tier 3: 100ms) */
+[data-testid="stPlotlyChart"] {
+  background-color: var(--surface-ledger);
+  border: 1px solid var(--border-rule);
+  border-radius: 2px;
+  padding: 0.5rem 0.5rem 0.25rem 0.5rem;
+  animation: dp-ledger-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) 100ms both;
+}
+
+[data-testid="stVerticalBlockBorderWrapper"]:has(.dp-folio-pill) {
+  background-color: var(--surface-ledger);
+  border: 1px solid var(--border-rule) !important;
+  border-left: 3px solid var(--accent-primary) !important;
+  border-radius: 2px !important;
+  padding: 0.25rem 0.4rem;
+  animation: dp-ledger-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) 100ms both;
+}
+
+[data-testid="stVerticalBlockBorderWrapper"]:has(.dp-folio-pill) [data-testid="stMarkdownContainer"] {
+  max-width: 72ch;
+  color: var(--ink-primary);
+  line-height: 1.55;
+}
+
+.dp-folio-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.85rem;
+  margin-bottom: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.dp-folio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 2px;
+  border: 1px solid var(--border-rule);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.dp-folio-pill--gemini {
+  color: var(--accent-primary);
+  background-color: rgba(15, 76, 92, 0.08);
+  border-color: rgba(15, 76, 92, 0.28);
+}
+
+.dp-folio-pill--offline {
+  color: var(--ink-muted);
+  background-color: rgba(82, 92, 101, 0.08);
+  border-color: rgba(82, 92, 101, 0.25);
+}
+
+/* Demand Prediction Form & Result Reveal */
+[data-testid="stForm"] {
+  background-color: var(--surface-ledger);
+  border: 1px solid var(--border-rule);
+  border-radius: 2px;
+  padding: 1rem 1.1rem;
+}
+
+.dp-forecast-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.85rem;
+  margin-top: 0.85rem;
+  margin-bottom: 0.55rem;
+  background-color: var(--surface-ledger);
+  border: 1px solid var(--border-rule);
+  border-left: 3px solid var(--accent-primary);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  animation: dp-forecast-reveal 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dp-forecast-banner strong {
+  color: var(--ink-primary);
+}
+
+/* DataFrames & Tabs */
+[data-testid="stDataFrame"] {
+  border: 1px solid var(--border-rule);
+  border-radius: 2px;
+  background-color: var(--surface-ledger);
+}
+
+[data-testid="stTabs"] [data-baseweb="tab-list"] {
+  gap: 1.25rem;
+  border-bottom: 1px solid var(--border-rule);
+}
+
+[data-testid="stTabs"] [data-baseweb="tab"] {
+  min-height: 44px;
+  padding: 0.5rem 0.25rem;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--ink-muted);
+  transition: color 150ms ease;
+}
+
+[data-testid="stTabs"] [data-baseweb="tab"][aria-selected="true"] {
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+[data-testid="stTabs"] [data-baseweb="tab-panel"] {
+  padding-top: 1rem;
+  animation: dp-panel-lift 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Interactive Buttons & Focus Accessibility */
+.stButton > button,
+.stDownloadButton > button,
+.stFormSubmitButton > button {
+  min-height: 44px;
+  border-radius: 2px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  transition:
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.stButton > button[kind="primary"],
+.stFormSubmitButton > button[kind="primary"] {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #FFFFFF;
+}
+
+.stButton > button[kind="primary"]:hover:not(:disabled),
+.stFormSubmitButton > button[kind="primary"]:hover:not(:disabled) {
+  background-color: var(--accent-primary-hover);
+  border-color: var(--accent-primary-hover);
+}
+
+.stButton > button:hover:not(:disabled),
+.stDownloadButton > button:hover:not(:disabled),
+.stFormSubmitButton > button:hover:not(:disabled) {
+  will-change: transform;
+  transform: translate3d(0, -1px, 0);
+}
+
+.stButton > button:active:not(:disabled),
+.stDownloadButton > button:active:not(:disabled),
+.stFormSubmitButton > button:active:not(:disabled) {
+  transform: scale3d(0.985, 0.985, 1);
+  transition-duration: 90ms;
+}
+
+.stButton > button:focus-visible,
+.stDownloadButton > button:focus-visible,
+.stFormSubmitButton > button:focus-visible,
+[data-testid="stTabs"] [data-baseweb="tab"]:focus-visible {
+  outline: 2px solid var(--accent-primary) !important;
+  outline-offset: 2px !important;
+}
+
+@media (max-width: 768px) {
+  [data-testid="stMainBlockContainer"] {
+    padding-top: 1rem;
+  }
+  .dp-masthead-title {
+    font-size: 1.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+</style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+_inject_ledger_theme()
 
 
 def _mtime(path: Path) -> float:
@@ -152,11 +549,58 @@ def _clean_feature_name(raw_name: str) -> str:
     return raw_name.replace("_", " ").title()
 
 
+def _mineral_color_map(labels: list[str]) -> dict[str, str]:
+    return {
+        str(label): MINERAL_RAMP[idx % len(MINERAL_RAMP)]
+        for idx, label in enumerate(labels)
+    }
+
+
 def _apply_clean_plotly_theme(fig):
     fig.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        margin=dict(l=16, r=16, t=44, b=16),
+        colorway=MINERAL_RAMP,
+        font=dict(
+            family="IBM Plex Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
+            color="#14191D",
+            size=12,
+        ),
+        title=dict(
+            font=dict(
+                family="IBM Plex Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
+                size=15,
+                color="#14191D",
+            ),
+            x=0.0,
+            xanchor="left",
+            pad=dict(l=4, b=8),
+        ),
+        hoverlabel=dict(
+            bgcolor="#14191D",
+            bordercolor="#14191D",
+            font=dict(
+                family="IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, monospace",
+                color="#F6F5F0",
+                size=12,
+            ),
+        ),
+        transition=dict(duration=240, easing="cubic-in-out"),
+        margin=dict(l=12, r=12, t=44, b=16),
+    )
+    fig.update_xaxes(
+        gridcolor="#E6E2D8",
+        linecolor="#D6D2C7",
+        zerolinecolor="#D6D2C7",
+        tickfont=dict(color="#525C65", size=11),
+        title_font=dict(color="#525C65", size=11),
+    )
+    fig.update_yaxes(
+        gridcolor="#E6E2D8",
+        linecolor="#D6D2C7",
+        zerolinecolor="#D6D2C7",
+        tickfont=dict(color="#525C65", size=11),
+        title_font=dict(color="#525C65", size=11),
     )
     return fig
 
@@ -208,7 +652,7 @@ def _build_filtered_etl_payload(filtered_df: pd.DataFrame, rejected_count: int) 
 
 # Show post-rerun completion toast if ETL & retrain just finished
 if toast_msg := st.session_state.pop("etl_toast", None):
-    st.toast(toast_msg, icon="✅")
+    st.toast(toast_msg, icon=":material/check_circle:")
 
 # Bootstrap missing or unsigned legacy artifacts on initial launch
 _model_sig_path = MODEL_PATH.with_suffix(MODEL_PATH.suffix + ".sha256")
@@ -218,12 +662,6 @@ if not DB_PATH.exists() or not ETL_SUMMARY_PATH.exists():
 if not MODEL_METRICS_PATH.exists() or not MODEL_PATH.exists() or not _model_sig_path.exists():
     with st.spinner("Training signed demand forecasting model..."):
         train_model()
-
-# Page Header
-st.title("DataPulse AI")
-st.caption(
-    "Automated sales ETL, data-quality validation, demand forecasting, and AI executive insights."
-)
 
 # Sidebar: CSV Upload & Schema Guidance
 st.sidebar.header("Data Ingestion")
@@ -247,7 +685,7 @@ with st.sidebar.expander("CSV Schema & Template"):
         data=TEMPLATE_CSV,
         file_name="datapulse_template.csv",
         mime="text/csv",
-        use_container_width=True,
+        width="stretch",
     )
 
 ingestion_mode = st.sidebar.radio(
@@ -268,7 +706,7 @@ upload_passcode = (
     else ""
 )
 
-if st.sidebar.button("Run ETL & Retrain", type="primary", use_container_width=True):
+if st.sidebar.button("Run ETL & Retrain", type="primary", width="stretch"):
     now_ts = time.monotonic()
     last_run_ts = st.session_state.get("last_etl_run_ts", 0.0)
     if required_upload_secret and not hmac.compare_digest(
@@ -418,9 +856,41 @@ if not orders_df.empty:
     st.sidebar.button(
         "Reset Filters",
         on_click=_reset_filters,
-        use_container_width=True,
+        width="stretch",
         disabled=not is_filtered,
     )
+
+# Ruled Broadsheet Masthead & Single-Line Telemetry Strip
+_kpis_head = etl.get("kpis") or {}
+_valid_orders_head = (
+    len(filtered_df) if not orders_df.empty else _kpis_head.get("total_orders", 0)
+)
+_scope_head = (
+    f"{len(filtered_df):,} / {len(orders_df):,} orders"
+    if is_filtered and not orders_df.empty
+    else f"{int(_valid_orders_head or 0):,} valid orders"
+)
+_r2_head = _format_float(metrics.get("r2"), decimals=4)
+_safe_dataset = html.escape(str(active_dataset))
+
+st.markdown(
+    f"""
+<div class="dp-masthead">
+<div class="dp-masthead-top">
+<h1 class="dp-masthead-title">DataPulse AI</h1>
+</div>
+<p class="dp-masthead-sub">Automated sales ETL, schema validation, Random Forest demand forecasting, and executive revenue telemetry.</p>
+<div class="dp-telemetry-strip">
+<span class="dp-telemetry-item">Dataset: <strong>{_safe_dataset}</strong></span>
+<span class="dp-telemetry-sep">|</span>
+<span class="dp-telemetry-item">Scope: <strong>{_scope_head}</strong></span>
+<span class="dp-telemetry-sep">|</span>
+<span class="dp-telemetry-item">Model R²: <strong>{_r2_head}</strong></span>
+</div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
 
 tab_overview, tab_quality, tab_predict = st.tabs(
     ["Overview", "Data & Quality", "Demand Prediction"]
@@ -442,39 +912,30 @@ with tab_overview:
         disp_revenue = kpis.get("total_revenue")
         disp_aov = kpis.get("avg_order_value")
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Valid Orders", _format_number(disp_orders))
-    c2.metric("Total Revenue", _format_currency(disp_revenue))
-    c3.metric("Avg Order Value", _format_currency(disp_aov))
-    r2_val = metrics.get("r2")
-    c4.metric(
-        "Model R²",
-        _format_float(r2_val, decimals=4),
-        help="Share of demand variance explained by the Random Forest model (closer to 1.0 is better).",
-    )
+    c1, c2, c3, c4 = st.columns([1.35, 1, 1, 0.85])
+    with c1:
+        st.markdown('<div class="dp-cap dp-cap--primary"></div>', unsafe_allow_html=True)
+        st.metric("Total Revenue", _format_currency(disp_revenue))
+    with c2:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        st.metric("Valid Orders", _format_number(disp_orders))
+    with c3:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        st.metric("Avg Order Value", _format_currency(disp_aov))
+    with c4:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        r2_val = metrics.get("r2")
+        st.metric(
+            "Model R²",
+            _format_float(r2_val, decimals=4),
+            help="Share of demand variance explained by the Random Forest model (closer to 1.0 is better).",
+        )
+
+    plotly_config = {"displayModeBar": "hover", "responsive": True}
 
     # P0 #1 Fix: Only fall back to global etl["by_category"] when orders_df itself is empty
     if not filtered_df.empty:
-        cat_df = (
-            filtered_df.groupby("category", as_index=False)["net_revenue"]
-            .sum()
-            .rename(columns={"net_revenue": "revenue"})
-            .sort_values("revenue", ascending=False)
-        )
-        cat_fig = px.bar(
-            cat_df,
-            x="category",
-            y="revenue",
-            title="Net Revenue by Category",
-            color="category",
-            labels={"category": "Category", "revenue": "Net Revenue (₹)"},
-        )
-        cat_fig.update_layout(showlegend=False, yaxis_tickprefix="₹")
-        cat_fig.update_traces(hovertemplate="<b>%{x}</b><br>Revenue: ₹%{y:,.0f}<extra></extra>")
-        st.plotly_chart(_apply_clean_plotly_theme(cat_fig), use_container_width=True)
-
-        # P1 Fix: Add Revenue Trend Over Time & Regional Breakdown
-        col_trend, col_region = st.columns(2)
+        col_trend, col_cat = st.columns([1.45, 1])
 
         with col_trend:
             trend_df = filtered_df.copy()
@@ -494,47 +955,98 @@ with tab_overview:
                     y="revenue",
                     title="Weekly Revenue Trend",
                     labels={"week": "Week Starting", "revenue": "Net Revenue (₹)"},
+                    color_discrete_sequence=["#0F4C5C"],
                 )
                 trend_fig.update_layout(yaxis_tickprefix="₹")
                 trend_fig.update_traces(
-                    hovertemplate="<b>%{x|%b %d, %Y}</b><br>Revenue: ₹%{y:,.0f}<extra></extra>"
+                    line=dict(color="#0F4C5C", width=2.2),
+                    fillcolor="rgba(15, 76, 92, 0.12)",
+                    hovertemplate="<b>%{x|%b %d, %Y}</b><br>Revenue: ₹%{y:,.0f}<extra></extra>",
                 )
-                st.plotly_chart(_apply_clean_plotly_theme(trend_fig), use_container_width=True)
+                st.plotly_chart(
+                    _apply_clean_plotly_theme(trend_fig),
+                    width="stretch",
+                    config=plotly_config,
+                )
 
-        with col_region:
-            reg_df = (
-                filtered_df.groupby("region", as_index=False)["net_revenue"]
+        with col_cat:
+            cat_df = (
+                filtered_df.groupby("category", as_index=False)["net_revenue"]
                 .sum()
                 .rename(columns={"net_revenue": "revenue"})
-                .sort_values("revenue", ascending=True)
+                .sort_values("revenue", ascending=False)
             )
-            if not reg_df.empty:
-                reg_fig = px.bar(
-                    reg_df,
-                    x="revenue",
-                    y="region",
-                    orientation="h",
-                    title="Net Revenue by Region",
-                    color="region",
-                    labels={"region": "Region", "revenue": "Net Revenue (₹)"},
-                )
-                reg_fig.update_layout(showlegend=False, xaxis_tickprefix="₹")
-                reg_fig.update_traces(
-                    hovertemplate="<b>%{y}</b><br>Revenue: ₹%{x:,.0f}<extra></extra>"
-                )
-                st.plotly_chart(_apply_clean_plotly_theme(reg_fig), use_container_width=True)
+            cat_colors = _mineral_color_map(cat_df["category"].tolist())
+            cat_fig = px.bar(
+                cat_df,
+                x="category",
+                y="revenue",
+                title="Net Revenue by Category",
+                color="category",
+                color_discrete_map=cat_colors,
+                labels={"category": "Category", "revenue": "Net Revenue (₹)"},
+            )
+            cat_fig.update_layout(showlegend=False, yaxis_tickprefix="₹")
+            cat_fig.update_traces(
+                marker_line_width=0,
+                hovertemplate="<b>%{x}</b><br>Revenue: ₹%{y:,.0f}<extra></extra>",
+            )
+            st.plotly_chart(
+                _apply_clean_plotly_theme(cat_fig),
+                width="stretch",
+                config=plotly_config,
+            )
+
+        reg_df = (
+            filtered_df.groupby("region", as_index=False)["net_revenue"]
+            .sum()
+            .rename(columns={"net_revenue": "revenue"})
+            .sort_values("revenue", ascending=True)
+        )
+        if not reg_df.empty:
+            reg_rank = reg_df.sort_values("revenue", ascending=False)["region"].tolist()
+            reg_colors = _mineral_color_map(reg_rank)
+            reg_fig = px.bar(
+                reg_df,
+                x="revenue",
+                y="region",
+                orientation="h",
+                title="Net Revenue by Region",
+                color="region",
+                color_discrete_map=reg_colors,
+                labels={"region": "Region", "revenue": "Net Revenue (₹)"},
+            )
+            reg_fig.update_layout(showlegend=False, xaxis_tickprefix="₹")
+            reg_fig.update_traces(
+                marker_line_width=0,
+                hovertemplate="<b>%{y}</b><br>Revenue: ₹%{x:,.0f}<extra></extra>",
+            )
+            st.plotly_chart(
+                _apply_clean_plotly_theme(reg_fig),
+                width="stretch",
+                config=plotly_config,
+            )
     elif orders_df.empty and etl.get("by_category"):
+        fallback_cats = [str(row["category"]) for row in etl["by_category"]]
         cat_fig = px.bar(
             etl["by_category"],
             x="category",
             y="revenue",
             title="Net Revenue by Category",
             color="category",
+            color_discrete_map=_mineral_color_map(fallback_cats),
             labels={"category": "Category", "revenue": "Net Revenue (₹)"},
         )
         cat_fig.update_layout(showlegend=False, yaxis_tickprefix="₹")
-        cat_fig.update_traces(hovertemplate="<b>%{x}</b><br>Revenue: ₹%{y:,.0f}<extra></extra>")
-        st.plotly_chart(_apply_clean_plotly_theme(cat_fig), use_container_width=True)
+        cat_fig.update_traces(
+            marker_line_width=0,
+            hovertemplate="<b>%{x}</b><br>Revenue: ₹%{y:,.0f}<extra></extra>",
+        )
+        st.plotly_chart(
+            _apply_clean_plotly_theme(cat_fig),
+            width="stretch",
+            config=plotly_config,
+        )
     else:
         st.warning(
             "No orders match the current sidebar filters. Try selecting more regions, "
@@ -549,7 +1061,7 @@ with tab_overview:
     with header_col:
         st.subheader("Executive Summary")
     with btn_col:
-        if st.button("Refresh Summary", use_container_width=True):
+        if st.button("Refresh Summary", width="stretch"):
             st.session_state["summary_nonce"] += 1
 
     scope_label = "Filtered Selection" if is_filtered else "Full Dataset"
@@ -571,12 +1083,27 @@ with tab_overview:
     )
 
     with st.container(border=True):
-        source_badge = (
-            "✨ Gemini 2.5 Flash"
-            if insight_meta.get("source") == "gemini"
-            else "📋 Offline Analytical Fallback"
+        is_gemini = insight_meta.get("source") == "gemini"
+        pill_cls = "dp-folio-pill--gemini" if is_gemini else "dp-folio-pill--offline"
+        pill_label = "Gemini 2.5 Flash" if is_gemini else "Offline Analytical Fallback"
+        pill_svg = (
+            '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
+            '<path d="M8 1.5L9.8 6.2L14.5 8L9.8 9.8L8 14.5L6.2 9.8L1.5 8L6.2 6.2L8 1.5Z" '
+            'stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+            if is_gemini
+            else '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
+            '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/>'
+            '<path d="M5 6H11M5 8.5H11M5 11H8.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>'
         )
-        st.caption(f"Scope: **{insight_meta.get('scope', scope_label)}** · Source: **{source_badge}**")
+        safe_scope = html.escape(str(insight_meta.get("scope", scope_label)))
+        st.markdown(
+            f'<div class="dp-folio-meta">'
+            f'<span>Scope: <strong>{safe_scope}</strong></span>'
+            f'<span class="dp-telemetry-sep">|</span>'
+            f'<span class="dp-folio-pill {pill_cls}">{pill_svg}<span>{pill_label}</span></span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
         st.markdown(insight_meta.get("text", ""))
         if insight_meta.get("source") == "offline" and insight_meta.get("fallback_reason"):
             st.caption(f"Note: {insight_meta['fallback_reason']}")
@@ -585,15 +1112,28 @@ with tab_overview:
 # TAB 2: DATA & QUALITY
 # ==============================================================================
 with tab_quality:
+    rejected_cnt = etl.get("rejected")
+    outliers_cnt = kpis.get("outlier_count")
+    rej_cap = "dp-cap--danger" if isinstance(rejected_cnt, (int, float)) and rejected_cnt > 0 else "dp-cap--success"
+    out_cap = "dp-cap--warning" if isinstance(outliers_cnt, (int, float)) and outliers_cnt > 0 else "dp-cap--success"
+
     q1, q2, q3, q4 = st.columns(4)
-    q1.metric("Total Raw Rows", _format_number(etl.get("total_rows")))
-    q2.metric("Valid Orders", _format_number(kpis.get("total_orders")))
-    q3.metric("Rejected Rows", _format_number(etl.get("rejected")))
-    q4.metric(
-        "Outliers Flagged",
-        _format_number(kpis.get("outlier_count")),
-        help="Orders exceeding Q3 + 1.5 × IQR on net revenue (computed across the full dataset).",
-    )
+    with q1:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        st.metric("Total Raw Rows", _format_number(etl.get("total_rows")))
+    with q2:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        st.metric("Valid Orders", _format_number(kpis.get("total_orders")))
+    with q3:
+        st.markdown(f'<div class="dp-cap {rej_cap}"></div>', unsafe_allow_html=True)
+        st.metric("Rejected Rows", _format_number(rejected_cnt))
+    with q4:
+        st.markdown(f'<div class="dp-cap {out_cap}"></div>', unsafe_allow_html=True)
+        st.metric(
+            "Outliers Flagged",
+            _format_number(outliers_cnt),
+            help="Orders exceeding Q3 + 1.5 × IQR on net revenue (computed across the full dataset).",
+        )
 
     orders_col_config = {
         "order_id": st.column_config.NumberColumn("Order ID", format="%d"),
@@ -616,7 +1156,7 @@ with tab_quality:
             data=sanitize_csv_dataframe(filtered_df).to_csv(index=False).encode("utf-8"),
             file_name="filtered_orders.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
             disabled=filtered_df.empty,
         )
 
@@ -625,7 +1165,7 @@ with tab_quality:
     else:
         st.dataframe(
             filtered_df,
-            use_container_width=True,
+            width="stretch",
             height=340,
             column_config=orders_col_config,
             hide_index=True,
@@ -639,7 +1179,7 @@ with tab_quality:
         else:
             st.dataframe(
                 outliers_df,
-                use_container_width=True,
+                width="stretch",
                 height=220,
                 column_config=orders_col_config,
                 hide_index=True,
@@ -656,7 +1196,7 @@ with tab_quality:
             data=sanitize_csv_dataframe(rejected_df).to_csv(index=False).encode("utf-8"),
             file_name="rejected_orders.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
             disabled=rejected_df.empty,
         )
 
@@ -665,7 +1205,7 @@ with tab_quality:
     else:
         st.dataframe(
             rejected_df,
-            use_container_width=True,
+            width="stretch",
             height=220,
             hide_index=True,
         )
@@ -730,27 +1270,41 @@ with tab_predict:
             rev_low = result.get("revenue_low")
             rev_high = result.get("revenue_high")
 
+            safe_reg = html.escape(str(region_in))
+            safe_cat = html.escape(str(category_in))
+            st.markdown(
+                f'<div class="dp-forecast-banner">'
+                f'<span>Forecast Ledger: <strong>{safe_reg} · {safe_cat}</strong></span>'
+                f'<span>₹{unit_price_in:,.0f} · {discount_pct_whole}% discount · {month_name} ({day_choice})</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
             r1, r2 = st.columns(2)
-            r1.metric(
-                "Predicted Units Sold",
-                f"{result['predicted_units']:.2f} units",
-                delta=(
-                    f"80% range: {units_low:.1f}–{units_high:.1f} units"
-                    if isinstance(units_low, (int, float)) and isinstance(units_high, (int, float))
-                    else None
-                ),
-                delta_color="off",
-            )
-            r2.metric(
-                "Estimated Net Revenue (Per Order)",
-                _format_currency(result["estimated_net_revenue"]),
-                delta=(
-                    f"80% range: {_format_currency(rev_low)}–{_format_currency(rev_high)}"
-                    if isinstance(rev_low, (int, float)) and isinstance(rev_high, (int, float))
-                    else None
-                ),
-                delta_color="off",
-            )
+            with r1:
+                st.markdown('<div class="dp-cap dp-cap--primary"></div>', unsafe_allow_html=True)
+                st.metric(
+                    "Predicted Units Sold",
+                    f"{result['predicted_units']:.2f} units",
+                    delta=(
+                        f"80% range: {units_low:.1f}–{units_high:.1f} units"
+                        if isinstance(units_low, (int, float)) and isinstance(units_high, (int, float))
+                        else None
+                    ),
+                    delta_color="off",
+                )
+            with r2:
+                st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+                st.metric(
+                    "Estimated Net Revenue (Per Order)",
+                    _format_currency(result["estimated_net_revenue"]),
+                    delta=(
+                        f"80% range: {_format_currency(rev_low)}–{_format_currency(rev_high)}"
+                        if isinstance(rev_low, (int, float)) and isinstance(rev_high, (int, float))
+                        else None
+                    ),
+                    delta_color="off",
+                )
             st.caption(
                 f"Per-order revenue formula: `predicted_units × ₹{unit_price_in:,.0f} × "
                 f"(1 − {discount_pct_whole}%)` · Uncertainty range reflects the 10th–90th "
@@ -765,26 +1319,34 @@ with tab_predict:
     st.divider()
     st.subheader("Model Evaluation & Feature Importances")
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric(
-        "MAE",
-        _format_float(metrics.get("mae"), decimals=2, suffix=" units"),
-        help="Mean Absolute Error on the holdout test split (average unit prediction error).",
-    )
-    m2.metric(
-        "RMSE",
-        _format_float(metrics.get("rmse"), decimals=2, suffix=" units"),
-        help="Root Mean Squared Error on the holdout test split (penalizes larger errors).",
-    )
-    m3.metric(
-        "R²",
-        _format_float(metrics.get("r2"), decimals=4),
-        help="Coefficient of determination on holdout test orders (1.0000 = perfect fit).",
-    )
-    m4.metric(
-        "CV RMSE (5-Fold)",
-        _format_float(metrics.get("cv_rmse_mean"), decimals=2, suffix=" units"),
-        help="Mean 5-fold cross-validation RMSE across non-outlier training orders.",
-    )
+    with m1:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        st.metric(
+            "MAE",
+            _format_float(metrics.get("mae"), decimals=2, suffix=" units"),
+            help="Mean Absolute Error on the holdout test split (average unit prediction error).",
+        )
+    with m2:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        st.metric(
+            "RMSE",
+            _format_float(metrics.get("rmse"), decimals=2, suffix=" units"),
+            help="Root Mean Squared Error on the holdout test split (penalizes larger errors).",
+        )
+    with m3:
+        st.markdown('<div class="dp-cap dp-cap--primary"></div>', unsafe_allow_html=True)
+        st.metric(
+            "R²",
+            _format_float(metrics.get("r2"), decimals=4),
+            help="Coefficient of determination on holdout test orders (1.0000 = perfect fit).",
+        )
+    with m4:
+        st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
+        st.metric(
+            "CV RMSE (5-Fold)",
+            _format_float(metrics.get("cv_rmse_mean"), decimals=2, suffix=" units"),
+            help="Mean 5-fold cross-validation RMSE across non-outlier training orders.",
+        )
 
     importances = metrics.get("feature_importances") or []
     if importances:
@@ -797,12 +1359,18 @@ with tab_predict:
             y="label",
             orientation="h",
             title="Feature Importances",
+            color_discrete_sequence=["#0F4C5C"],
             labels={"importance": "Relative Importance", "label": "Feature"},
         )
         imp_fig.update_layout(xaxis_tickformat=".0%")
         imp_fig.update_traces(
-            hovertemplate="<b>%{y}</b><br>Importance: %{x:.1%}<extra></extra>"
+            marker_line_width=0,
+            hovertemplate="<b>%{y}</b><br>Importance: %{x:.1%}<extra></extra>",
         )
-        st.plotly_chart(_apply_clean_plotly_theme(imp_fig), use_container_width=True)
+        st.plotly_chart(
+            _apply_clean_plotly_theme(imp_fig),
+            width="stretch",
+            config=plotly_config,
+        )
     else:
         st.info("No feature importance data available. Run ETL & Retrain to generate metrics.")
