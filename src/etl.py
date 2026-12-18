@@ -220,6 +220,12 @@ def run_etl(csv_path: str | Path | None = None, incremental: bool = False) -> di
 
         if valid_rows:
             clean_df = pd.DataFrame(valid_rows)
+            duplicate_count = int(clean_df.duplicated(subset=["order_id"], keep="last").sum())
+            if duplicate_count > 0:
+                logger.warning(
+                    "Collapsed %d duplicate order_id row(s) in batch via upsert (last row kept).",
+                    duplicate_count,
+                )
             clean_df["order_date"] = pd.to_datetime(clean_df["order_date"]).dt.strftime("%Y-%m-%d")
             clean_df["net_revenue"] = np.round(
                 clean_df["units_sold"] * clean_df["unit_price"] * (1.0 - clean_df["discount_pct"]),
@@ -313,6 +319,8 @@ def run_etl(csv_path: str | Path | None = None, incremental: bool = False) -> di
             "by_category": by_category,
             "rejected": len(rejected_rows),
             "total_rows": total_rows,
+            "batch_valid_rows": len(valid_rows),
+            "is_incremental": bool(incremental),
         }
         ETL_SUMMARY_PATH.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 

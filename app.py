@@ -1,4 +1,5 @@
 from contextlib import closing
+import datetime
 import hmac
 import html
 import json
@@ -531,6 +532,26 @@ def _format_float(value: float | int | None, decimals: int = 2, suffix: str = ""
     return f"{value:.{decimals}f}{suffix}"
 
 
+def _is_valid_date_range_state(
+    value: object,
+    min_d: datetime.date,
+    max_d: datetime.date,
+) -> bool:
+    """Return True if value is a valid date or 1/2-date sequence within [min_d, max_d]."""
+    def _is_plain_date(item: object) -> bool:
+        return isinstance(item, datetime.date) and not isinstance(item, datetime.datetime)
+
+    if _is_plain_date(value):
+        return min_d <= value <= max_d
+    if isinstance(value, (tuple, list)) and len(value) in (1, 2):
+        if not all(_is_plain_date(item) and min_d <= item <= max_d for item in value):
+            return False
+        if len(value) == 2 and value[0] > value[1]:
+            return False
+        return True
+    return False
+
+
 def _clean_feature_name(raw_name: str) -> str:
     if raw_name.startswith("cat__region_"):
         return f"Region: {raw_name.removeprefix('cat__region_')}"
@@ -667,6 +688,8 @@ if not MODEL_METRICS_PATH.exists() or not MODEL_PATH.exists() or not _model_sig_
 st.sidebar.header("Data Ingestion")
 uploaded_file = st.sidebar.file_uploader("Upload Orders CSV", type=["csv"])
 
+required_upload_secret = get_upload_secret()
+
 with st.sidebar.expander("CSV Schema & Template"):
     st.markdown(
         """
@@ -687,6 +710,8 @@ with st.sidebar.expander("CSV Schema & Template"):
         mime="text/csv",
         width="stretch",
     )
+    if not required_upload_secret:
+        st.caption("Open-demo mode: Admin Passcode not configured — uploads modify active workspace.")
 
 ingestion_mode = st.sidebar.radio(
     "Ingestion Mode",
@@ -699,7 +724,6 @@ ingestion_mode = st.sidebar.radio(
     ),
 )
 
-required_upload_secret = get_upload_secret()
 upload_passcode = (
     st.sidebar.text_input("Admin Passcode", type="password")
     if required_upload_secret
@@ -709,10 +733,35 @@ upload_passcode = (
 if st.sidebar.button("Run ETL & Retrain", type="primary", width="stretch"):
     now_ts = time.monotonic()
     last_run_ts = st.session_state.get("last_etl_run_ts", 0.0)
-    if required_upload_secret and not hmac.compare_digest(
-        upload_passcode.strip(), required_upload_secret
-    ):
-        st.sidebar.error("Invalid or missing Admin Passcode for ETL/Retrain.")
+    auth_lock_until = st.session_state.get("upload_auth_lock_until", 0.0)
+    auth_blocked = False
+    if required_upload_secret:
+        if now_ts < auth_lock_until:
+            wait_secs = max(1, int(auth_lock_until - now_ts + 0.999))
+            st.sidebar.error(
+                f"Too many failed Admin Passcode attempts. Try again in {wait_secs}s."
+            )
+            auth_blocked = True
+        elif not hmac.compare_digest(upload_passcode.strip(), required_upload_secret):
+            failures = int(st.session_state.get("upload_auth_failures", 0)) + 1
+            if failures >= 5:
+                st.session_state["upload_auth_lock_until"] = now_ts + 60.0
+                st.session_state["upload_auth_failures"] = 0
+                st.sidebar.error(
+                    "Too many failed Admin Passcode attempts. Upload locked for 60s."
+                )
+            else:
+                st.session_state["upload_auth_failures"] = failures
+                st.sidebar.error(
+                    f"Invalid or missing Admin Passcode for ETL/Retrain ({failures}/5 attempts)."
+                )
+            auth_blocked = True
+        else:
+            st.session_state["upload_auth_failures"] = 0
+            st.session_state["upload_auth_lock_until"] = 0.0
+
+    if auth_blocked:
+        pass
     elif now_ts - last_run_ts < 5.0:
         st.sidebar.warning("Please wait a few seconds before re-running ETL & Retrain.")
     else:
@@ -755,6 +804,8 @@ if st.sidebar.button("Run ETL & Retrain", type="primary", width="stretch"):
                     f"Pipeline complete ({dataset_label}): {valid_cnt:,} valid orders, "
                     f"{rej_cnt:,} rejected."
                 )
+                for _filter_key in ("filter_regions", "filter_categories", "filter_date_range"):
+                    st.session_state.pop(_filter_key, None)
                 status.update(label="ETL & model retrain complete!", state="complete", expanded=False)
             st.rerun()
         except ValueError as exc:
@@ -802,7 +853,9 @@ if not orders_df.empty:
         st.session_state["filter_categories"]
     ).issubset(set(categories)):
         st.session_state["filter_categories"] = categories
-    if has_dates and "filter_date_range" not in st.session_state:
+    if has_dates and not _is_valid_date_range_state(
+        st.session_state.get("filter_date_range"), min_date, max_date
+    ):
         st.session_state["filter_date_range"] = (min_date, max_date)
 
     def _reset_filters():
@@ -1120,19 +1173,42 @@ with tab_quality:
     q1, q2, q3, q4 = st.columns(4)
     with q1:
         st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
-        st.metric("Total Raw Rows", _format_number(etl.get("total_rows")))
+        st.metric(
+            "Total Raw Rows",
+            _format_number(etl.get("total_rows")),
+            help="Total rows in the latest ingested CSV batch.",
+        )
     with q2:
         st.markdown('<div class="dp-cap"></div>', unsafe_allow_html=True)
-        st.metric("Valid Orders", _format_number(kpis.get("total_orders")))
+        st.metric(
+            "Valid Orders",
+            _format_number(kpis.get("total_orders")),
+            help="Cumulative unique valid orders currently persisted in SQLite.",
+        )
     with q3:
         st.markdown(f'<div class="dp-cap {rej_cap}"></div>', unsafe_allow_html=True)
-        st.metric("Rejected Rows", _format_number(rejected_cnt))
+        st.metric(
+            "Rejected Rows",
+            _format_number(rejected_cnt),
+            help="Rows quarantined to rejected_orders.csv during the latest ETL run.",
+        )
     with q4:
         st.markdown(f'<div class="dp-cap {out_cap}"></div>', unsafe_allow_html=True)
         st.metric(
             "Outliers Flagged",
             _format_number(outliers_cnt),
             help="Orders exceeding Q3 + 1.5 × IQR on net revenue (computed across the full dataset).",
+        )
+    if etl.get("is_incremental"):
+        batch_valid_cnt = etl.get("batch_valid_rows")
+        batch_note = (
+            f" ({batch_valid_cnt:,} valid parsed in latest batch)"
+            if isinstance(batch_valid_cnt, int)
+            else ""
+        )
+        st.caption(
+            f"Incremental mode: **Total Raw Rows** and **Rejected Rows** reflect the latest CSV batch{batch_note}; "
+            "**Valid Orders** and **Outliers Flagged** reflect the cumulative SQLite database."
         )
 
     orders_col_config = {

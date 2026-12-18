@@ -129,3 +129,49 @@ class TestDataAndModelSecurity:
 
         with pytest.raises(ValueError, match="safety limit"):
             run_etl(csv_path=csv_path)
+
+    def test_config_secrets_streamlit_fallback(self, monkeypatch):
+        import streamlit as st
+
+        import src.config as cfg
+
+        monkeypatch.delenv("DATAPULSE_UPLOAD_SECRET", raising=False)
+        monkeypatch.delenv("DATAPULSE_MODEL_SECRET", raising=False)
+        monkeypatch.setattr(
+            st,
+            "secrets",
+            {
+                "DATAPULSE_UPLOAD_SECRET": "  st-upload-secret  ",
+                "DATAPULSE_MODEL_SECRET": "  st-model-secret  ",
+            },
+        )
+
+        assert cfg.get_upload_secret() == "st-upload-secret"
+        assert cfg.get_model_signing_key() == b"st-model-secret"
+
+    def test_production_model_signing_key_fails_closed(self, monkeypatch):
+        import streamlit as st
+
+        import src.config as cfg
+
+        monkeypatch.setenv("ENV", "production")
+        monkeypatch.delenv("DATAPULSE_MODEL_SECRET", raising=False)
+        monkeypatch.setattr(st, "secrets", {})
+
+        with pytest.raises(RuntimeError, match="DATAPULSE_MODEL_SECRET"):
+            cfg.get_model_signing_key()
+
+    def test_rate_limit_prunes_stale_bucket_keys(self, monkeypatch):
+        from collections import defaultdict, deque
+        import time
+
+        import src.api as api_mod
+
+        stale_buckets = defaultdict(deque)
+        stale_buckets[("10.0.0.99", "default")].append(time.monotonic() - 120.0)
+        monkeypatch.setattr(api_mod, "_RATE_BUCKETS", stale_buckets)
+
+        api_mod._check_rate_limit("10.0.0.1", "default", 5)
+
+        assert ("10.0.0.99", "default") not in stale_buckets
+        assert ("10.0.0.1", "default") in stale_buckets

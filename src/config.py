@@ -3,7 +3,13 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+def resolve_data_dir() -> Path:
+    """Resolve DATA_DIR from DATAPULSE_DATA_DIR env var if set, else <repo>/data."""
+    override = os.getenv("DATAPULSE_DATA_DIR", "").strip()
+    return Path(override).expanduser() if override else BASE_DIR / "data"
+
+
+DATA_DIR = resolve_data_dir()
 DB_PATH = DATA_DIR / "datapulse.db"
 RAW_CSV_PATH = DATA_DIR / "raw_orders.csv"
 ETL_SUMMARY_PATH = DATA_DIR / "etl_summary.json"
@@ -28,14 +34,35 @@ def get_api_key() -> str:
     return os.getenv("DATAPULSE_API_KEY", "").strip()
 
 
+def _read_config_secret(env_var: str, fallback: str = "") -> str:
+    """Resolve a configuration secret from env vars, optional fallback, or Streamlit secrets."""
+    env_val = os.getenv(env_var)
+    if env_val and env_val.strip():
+        return env_val.strip()
+
+    if fallback:
+        return fallback
+
+    try:
+        import streamlit as st
+
+        secret_val = st.secrets.get(env_var, "")
+        if isinstance(secret_val, str) and secret_val.strip():
+            return secret_val.strip()
+    except Exception:
+        pass
+
+    return ""
+
+
 def get_upload_secret() -> str:
     """Optional secret required to run ETL/Retrain on public Streamlit deployments."""
-    return os.getenv("DATAPULSE_UPLOAD_SECRET", "").strip()
+    return _read_config_secret("DATAPULSE_UPLOAD_SECRET")
 
 
 def get_model_signing_key() -> bytes:
     """Return the HMAC key used to sign/verify persisted model artifacts."""
-    secret = os.getenv("DATAPULSE_MODEL_SECRET", "").strip()
+    secret = _read_config_secret("DATAPULSE_MODEL_SECRET")
     if secret:
         return secret.encode("utf-8")
     if is_production():
@@ -59,23 +86,7 @@ def get_allowed_origins() -> list[str]:
 
 def get_gemini_api_key() -> str:
     """Resolve Gemini API key from environment variables or Streamlit secrets."""
-    env_key = os.getenv("GEMINI_API_KEY")
-    if env_key and env_key.strip():
-        return env_key.strip()
-
-    if GEMINI_API_KEY:
-        return GEMINI_API_KEY
-
-    try:
-        import streamlit as st
-
-        secret_key = st.secrets.get("GEMINI_API_KEY", "")
-        if isinstance(secret_key, str) and secret_key.strip():
-            return secret_key.strip()
-    except Exception:
-        pass
-
-    return ""
+    return _read_config_secret("GEMINI_API_KEY", GEMINI_API_KEY)
 
 
 def get_logger(name: str) -> logging.Logger:

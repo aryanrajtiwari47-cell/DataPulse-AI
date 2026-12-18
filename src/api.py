@@ -46,9 +46,16 @@ def _check_rate_limit(client_ip: str, bucket: str, max_per_minute: int) -> None:
     cutoff = now - 60.0
     key = (client_ip, bucket)
     with _RATE_LIMIT_LOCK:
+        stale_keys = []
+        for bucket_key, bucket_dq in _RATE_BUCKETS.items():
+            while bucket_dq and bucket_dq[0] < cutoff:
+                bucket_dq.popleft()
+            if not bucket_dq and bucket_key != key:
+                stale_keys.append(bucket_key)
+        for stale_key in stale_keys:
+            del _RATE_BUCKETS[stale_key]
+
         dq = _RATE_BUCKETS[key]
-        while dq and dq[0] < cutoff:
-            dq.popleft()
         if len(dq) >= max_per_minute:
             raise HTTPException(
                 status_code=429,

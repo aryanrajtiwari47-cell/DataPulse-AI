@@ -1,6 +1,8 @@
+import datetime
 from pathlib import Path
 import warnings
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
@@ -61,3 +63,25 @@ class TestUiSmoke:
 
         markdown_blob = "\n".join(el.value for el in at.markdown)
         assert "dp-forecast-banner" in markdown_blob
+
+    @pytest.mark.parametrize(
+        "stale_range",
+        [
+            (datetime.date(2025, 1, 1), datetime.date(2025, 1, 15)),
+            (datetime.date(2029, 1, 1), datetime.date(2029, 1, 15)),
+        ],
+    )
+    def test_stale_out_of_bounds_date_range_in_session_state_resets_cleanly(
+        self, isolated_data_dir, monkeypatch, stale_range
+    ):
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+        at.session_state["filter_date_range"] = stale_range
+        at.run()
+
+        assert not at.exception, f"AppTest raised exceptions for {stale_range}: {at.exception}"
+        reconciled = at.session_state["filter_date_range"]
+        assert isinstance(reconciled, tuple) and len(reconciled) == 2
+        assert reconciled != stale_range
+        assert reconciled[0] >= datetime.date(2026, 1, 1)
+        assert reconciled[1] <= datetime.date(2026, 12, 31)

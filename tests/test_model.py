@@ -113,3 +113,57 @@ class TestPredictDemand:
         assert result["predicted_units"] >= 0.0
         expected_revenue = round(result["predicted_units"] * 1000.0 * 0.8, 2)
         assert result["estimated_net_revenue"] == expected_revenue
+
+    def test_predict_demand_include_interval_returns_bounds(self, isolated_data_dir, tmp_path):
+        csv_path = tmp_path / "predict_interval_orders.csv"
+        _seed_orders_csv(csv_path, n_rows=12)
+        run_etl(csv_path=csv_path)
+        train_model()
+
+        result = predict_demand(
+            region="North",
+            category="Cloud",
+            unit_price=1000.0,
+            discount_pct=0.2,
+            month=3,
+            day_of_week=2,
+            include_interval=True,
+        )
+
+        assert set(result.keys()) == {
+            "predicted_units",
+            "estimated_net_revenue",
+            "units_low",
+            "units_high",
+            "revenue_low",
+            "revenue_high",
+        }
+        assert 1.0 <= result["units_low"] <= result["units_high"]
+        assert result["revenue_low"] == round(result["units_low"] * 800.0, 2)
+        assert result["revenue_high"] == round(result["units_high"] * 800.0, 2)
+        assert result["revenue_low"] <= result["revenue_high"]
+
+    def test_predict_demand_interval_fallback_without_named_steps(self):
+        class _DummyModel:
+            def predict(self, df):
+                return [12.345]
+
+        result = predict_demand(
+            region="North",
+            category="Cloud",
+            unit_price=500.0,
+            discount_pct=0.1,
+            month=4,
+            day_of_week=1,
+            model=_DummyModel(),
+            include_interval=True,
+        )
+
+        assert result == {
+            "predicted_units": 12.35,
+            "estimated_net_revenue": round(12.35 * 450.0, 2),
+            "units_low": 12.35,
+            "units_high": 12.35,
+            "revenue_low": round(12.35 * 450.0, 2),
+            "revenue_high": round(12.35 * 450.0, 2),
+        }
